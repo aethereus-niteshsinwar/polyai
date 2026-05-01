@@ -1,0 +1,967 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PolyLLM — Live Routing Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root { --accent: #6366f1; }
+    body { font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; }
+    .scrollbar-thin::-webkit-scrollbar { width: 4px; }
+    .scrollbar-thin::-webkit-scrollbar-track { background: transparent; }
+    .scrollbar-thin::-webkit-scrollbar-thumb { background: #374151; border-radius: 4px; }
+    .provider-bar { transition: width 0.6s ease; }
+    .pulse-dot { animation: pulse 2s infinite; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+    .slide-in { animation: slideIn 0.3s ease; }
+    @keyframes slideIn { from{opacity:0;transform:translateY(-8px)} to{opacity:1;transform:translateY(0)} }
+    .chat-bubble-user { border-radius: 18px 18px 4px 18px; }
+    .chat-bubble-ai   { border-radius: 18px 18px 18px 4px; }
+    .routing-card     { border-left: 3px solid; transition: all 0.2s; }
+    .typing-dot { animation: blink 1.2s infinite; }
+    .typing-dot:nth-child(2) { animation-delay: 0.2s; }
+    .typing-dot:nth-child(3) { animation-delay: 0.4s; }
+    @keyframes blink { 0%,80%,100%{opacity:0} 40%{opacity:1} }
+    /* Docs */
+    .docs-tab-btn { transition: all 0.15s; }
+    .docs-tab-btn.active { background:#1e1b4b; color:#a5b4fc; border-color:#4338ca; }
+    .code-block { background:#0d1117; border:1px solid #21262d; border-radius:8px; padding:16px; overflow-x:auto; font-family:'Fira Code','Cascadia Code','Courier New',monospace; font-size:12px; line-height:1.7; color:#e6edf3; position:relative; }
+    .code-block .kw  { color:#ff7b72; }
+    .code-block .str { color:#a5d6ff; }
+    .code-block .cmt { color:#8b949e; font-style:italic; }
+    .code-block .fn  { color:#d2a8ff; }
+    .code-block .num { color:#79c0ff; }
+    .copy-btn { position:absolute; top:8px; right:8px; background:#21262d; border:1px solid #30363d; color:#8b949e; font-size:10px; padding:3px 8px; border-radius:4px; cursor:pointer; transition:all 0.15s; }
+    .copy-btn:hover { background:#388bfd20; color:#58a6ff; border-color:#388bfd; }
+    .copy-btn.copied { color:#3fb950; border-color:#3fb950; }
+    .doc-section { border-bottom: 1px solid #1f2937; padding-bottom: 2rem; margin-bottom: 2rem; }
+    .doc-section:last-child { border-bottom: none; }
+    .field-row { display:grid; grid-template-columns:160px 100px 1fr; gap:8px; padding:8px 0; border-bottom:1px solid #1f2937; font-size:12px; align-items:start; }
+    .field-row:last-child { border-bottom:none; }
+    .badge { display:inline-block; padding:1px 7px; border-radius:4px; font-size:10px; font-weight:600; }
+    .badge-req { background:#7c3aed22; color:#a78bfa; border:1px solid #7c3aed44; }
+    .badge-opt { background:#0d948822; color:#5eead4; border:1px solid #0d948844; }
+    .badge-ext { background:#d9770622; color:#fb923c; border:1px solid #d9770644; }
+  </style>
+</head>
+<body class="bg-gray-950 text-gray-100 h-screen flex flex-col overflow-hidden">
+
+<!-- ═══════════════════════════════════ HEADER ═══════════════════════════ -->
+<header class="flex items-center justify-between px-6 py-3 border-b border-gray-800 bg-gray-900 shrink-0">
+  <div class="flex items-center gap-6">
+    <div class="flex items-center gap-3">
+      <div class="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center text-sm font-bold">P</div>
+      <span class="font-semibold text-lg">PolyLLM</span>
+    </div>
+    <!-- Tab nav -->
+    <nav class="flex gap-1">
+      <button id="tab-chat" onclick="switchTab('chat')"
+        class="docs-tab-btn active text-xs px-4 py-1.5 rounded-lg border border-transparent text-gray-300 font-medium">
+        💬 Chat
+      </button>
+      <button id="tab-docs" onclick="switchTab('docs')"
+        class="docs-tab-btn text-xs px-4 py-1.5 rounded-lg border border-transparent text-gray-500 font-medium hover:text-gray-300">
+        📖 Docs
+      </button>
+    </nav>
+  </div>
+  <div class="flex items-center gap-4">
+    <div id="server-status" class="flex items-center gap-2 text-sm">
+      <span class="w-2 h-2 rounded-full bg-gray-500 pulse-dot" id="status-dot"></span>
+      <span id="status-text" class="text-gray-400">Connecting…</span>
+    </div>
+    <div class="text-xs text-gray-500 font-mono bg-gray-800 px-3 py-1.5 rounded-lg">
+      localhost:8000
+    </div>
+  </div>
+</header>
+
+<!-- ═══════════════════════════════════ MAIN ════════════════════════════ -->
+<main class="flex-1 flex overflow-hidden">
+
+  <!-- ── LEFT SIDEBAR: Provider Status ──────────────────────────────── -->
+  <aside class="w-64 border-r border-gray-800 bg-gray-900 flex flex-col overflow-hidden shrink-0">
+    <div class="px-4 pt-4 pb-2 flex items-center justify-between">
+      <span class="text-xs font-semibold uppercase tracking-wider text-gray-400">Providers</span>
+      <span id="provider-count" class="text-xs bg-gray-800 px-2 py-0.5 rounded-full text-gray-300">—</span>
+    </div>
+    <div id="provider-list" class="flex-1 overflow-y-auto scrollbar-thin px-3 pb-3 space-y-2">
+      <!-- Populated by JS -->
+    </div>
+    <!-- Combined capacity footer -->
+    <div class="border-t border-gray-800 p-4 space-y-2 shrink-0">
+      <div class="text-xs font-semibold uppercase tracking-wider text-gray-400 mb-3">Combined Capacity</div>
+      <div class="flex justify-between text-xs"><span class="text-gray-400">RPM remaining</span><span id="cap-rpm" class="font-mono text-green-400">—</span></div>
+      <div class="flex justify-between text-xs"><span class="text-gray-400">RPD remaining</span><span id="cap-rpd" class="font-mono text-green-400">—</span></div>
+      <div class="flex justify-between text-xs"><span class="text-gray-400">Requests served</span><span id="cap-served" class="font-mono text-indigo-400">—</span></div>
+    </div>
+  </aside>
+
+  <!-- ── CENTER: Tabbed (Chat | Docs) ──────────────────────────────── -->
+  <div class="flex-1 flex flex-col overflow-hidden">
+
+  <!-- ░░░ CHAT PANEL ░░░ -->
+  <div id="panel-chat" class="flex-1 flex flex-col overflow-hidden">
+    <div id="messages" class="flex-1 overflow-y-auto scrollbar-thin px-6 py-4 space-y-4">
+      <!-- Welcome message -->
+      <div class="text-center py-12">
+        <div class="w-16 h-16 rounded-2xl bg-indigo-600/20 border border-indigo-500/30 flex items-center justify-center mx-auto mb-4 text-2xl">🧠</div>
+        <h2 class="text-xl font-semibold text-white mb-2">PolyLLM is ready</h2>
+        <p class="text-gray-400 text-sm max-w-sm mx-auto">
+          Send a message. The router will choose the best available provider automatically — watch the live decisions on the right.
+        </p>
+        <div class="flex flex-wrap justify-center gap-2 mt-6">
+          <button onclick="quickPrompt('Explain how neural networks work in 3 sentences')"
+            class="text-xs bg-gray-800 hover:bg-gray-700 border border-gray-700 rounded-full px-3 py-1.5 text-gray-300 transition">
+            Explain neural networks
+          </button>
+          <button onclick="quickPrompt('Write a Python function to reverse a linked list')"
+            class="text-xs bg-gray-800 hover:bg-gray-700 border border-gray-700 rounded-full px-3 py-1.5 text-gray-300 transition">
+            Code: reverse linked list
+          </button>
+          <button onclick="quickPrompt('What are the key differences between REST and GraphQL?')"
+            class="text-xs bg-gray-800 hover:bg-gray-700 border border-gray-700 rounded-full px-3 py-1.5 text-gray-300 transition">
+            REST vs GraphQL
+          </button>
+          <button onclick="quickPrompt('Summarize the causes of World War 1')"
+            class="text-xs bg-gray-800 hover:bg-gray-700 border border-gray-700 rounded-full px-3 py-1.5 text-gray-300 transition">
+            History summary
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Input bar -->
+    <div class="border-t border-gray-800 bg-gray-900 px-4 py-3 shrink-0">
+      <div class="flex gap-3 items-end">
+        <div class="flex-1 bg-gray-800 border border-gray-700 rounded-2xl px-4 py-3 focus-within:border-indigo-500 transition">
+          <textarea id="input"
+            class="w-full bg-transparent text-sm text-gray-100 resize-none outline-none placeholder-gray-500 max-h-32"
+            placeholder="Message PolyLLM…" rows="1"
+            onkeydown="handleKey(event)"
+            oninput="autoResize(this)"></textarea>
+        </div>
+        <div class="flex flex-col gap-2 shrink-0">
+          <select id="prefer-mode"
+            class="text-xs bg-gray-800 border border-gray-700 rounded-lg px-2 py-1.5 text-gray-300 outline-none">
+            <option value="auto">auto</option>
+            <option value="speed">speed</option>
+            <option value="quality">quality</option>
+          </select>
+          <button id="send-btn" onclick="sendMessage()"
+            class="w-10 h-10 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center transition shrink-0">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M12 5l7 7-7 7"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div><!-- end #panel-chat -->
+
+  <!-- ░░░ DOCS PANEL ░░░ -->
+  <div id="panel-docs" class="hidden flex-1 overflow-y-auto scrollbar-thin">
+    <div class="max-w-3xl mx-auto px-8 py-8">
+
+      <!-- Hero -->
+      <div class="mb-8">
+        <h1 class="text-2xl font-bold text-white mb-2">PolyLLM Documentation</h1>
+        <p class="text-gray-400">One API key interface over all your free LLM providers. Drop-in OpenAI replacement — same format, smarter routing.</p>
+      </div>
+
+      <!-- ─── 1. Configuration ─────────────────────────────────────────── -->
+      <div class="doc-section">
+        <h2 class="text-lg font-semibold text-white mb-1">1 · Configuration</h2>
+        <p class="text-gray-400 text-sm mb-4">Create a <code class="text-indigo-300 bg-gray-800 px-1 py-0.5 rounded">.env</code> file in the project root. Any key left blank is silently skipped.</p>
+
+        <div class="code-block mb-4">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+<pre><span class="cmt"># .env — copy from .env.example and fill in your keys</span>
+
+<span class="cmt"># Free tier — no credit card required</span>
+GROQ_API_KEY=gsk_...          <span class="cmt"># console.groq.com       → 14,400 req/day</span>
+CEREBRAS_API_KEY=csk_...      <span class="cmt"># cloud.cerebras.ai      → 14,400 req/day</span>
+GEMINI_API_KEY=AIza...        <span class="cmt"># aistudio.google.com    → 250 req/day</span>
+SAMBANOVA_API_KEY=...         <span class="cmt"># cloud.sambanova.ai     → 20 req/day</span>
+
+<span class="cmt"># One key → 4 isolated model slots (200 req/day each = 800 RPD total)</span>
+OPENROUTER_API_KEY=sk-or-...  <span class="cmt"># openrouter.ai          → 800 req/day</span>
+
+<span class="cmt"># Optional paid-tier providers</span>
+MISTRAL_API_KEY=
+DEEPSEEK_API_KEY=
+TOGETHER_API_KEY=
+FIREWORKS_API_KEY=</pre>
+        </div>
+
+        <h3 class="text-sm font-semibold text-gray-300 mb-3">Active providers</h3>
+        <div class="overflow-x-auto">
+          <table class="w-full text-xs border-collapse">
+            <thead>
+              <tr class="border-b border-gray-700">
+                <th class="text-left py-2 pr-4 text-gray-400 font-medium">Provider</th>
+                <th class="text-left py-2 pr-4 text-gray-400 font-medium">Model</th>
+                <th class="text-left py-2 pr-4 text-gray-400 font-medium">Context</th>
+                <th class="text-left py-2 pr-4 text-gray-400 font-medium">Speed</th>
+                <th class="text-left py-2 pr-4 text-gray-400 font-medium">Quality</th>
+                <th class="text-left py-2 text-gray-400 font-medium">Free/day</th>
+              </tr>
+            </thead>
+            <tbody id="docs-provider-table" class="text-gray-300">
+              <tr class="border-b border-gray-800"><td class="py-2 pr-4 font-mono">cerebras</td><td class="py-2 pr-4 text-gray-400">llama3.1-8b</td><td class="py-2 pr-4">8K</td><td class="py-2 pr-4 text-green-400">2,450 tps</td><td class="py-2 pr-4">★★★</td><td class="py-2">14,400</td></tr>
+              <tr class="border-b border-gray-800"><td class="py-2 pr-4 font-mono">groq</td><td class="py-2 pr-4 text-gray-400">qwen3-32b</td><td class="py-2 pr-4">131K</td><td class="py-2 pr-4 text-green-400">390 tps</td><td class="py-2 pr-4">★★★★★</td><td class="py-2">14,400</td></tr>
+              <tr class="border-b border-gray-800"><td class="py-2 pr-4 font-mono">gemini</td><td class="py-2 pr-4 text-gray-400">gemini-2.5-flash</td><td class="py-2 pr-4">1M</td><td class="py-2 pr-4">238 tps</td><td class="py-2 pr-4">★★★★</td><td class="py-2">250</td></tr>
+              <tr class="border-b border-gray-800"><td class="py-2 pr-4 font-mono">sambanova</td><td class="py-2 pr-4 text-gray-400">DeepSeek-V3.2</td><td class="py-2 pr-4">163K</td><td class="py-2 pr-4">200 tps</td><td class="py-2 pr-4">★★★★★</td><td class="py-2">20</td></tr>
+              <tr class="border-b border-gray-800"><td class="py-2 pr-4 font-mono">openrouter</td><td class="py-2 pr-4 text-gray-400">gpt-oss-120b</td><td class="py-2 pr-4">131K</td><td class="py-2 pr-4">60 tps</td><td class="py-2 pr-4">★★★★★</td><td class="py-2">200</td></tr>
+              <tr class="border-b border-gray-800"><td class="py-2 pr-4 font-mono">openrouter_nemotron</td><td class="py-2 pr-4 text-gray-400">nemotron-120b</td><td class="py-2 pr-4">262K</td><td class="py-2 pr-4">40 tps</td><td class="py-2 pr-4">★★★★</td><td class="py-2">200</td></tr>
+              <tr class="border-b border-gray-800"><td class="py-2 pr-4 font-mono">openrouter_gemma4</td><td class="py-2 pr-4 text-gray-400">gemma4-31b</td><td class="py-2 pr-4">262K</td><td class="py-2 pr-4">80 tps</td><td class="py-2 pr-4">★★★★</td><td class="py-2">200</td></tr>
+              <tr><td class="py-2 pr-4 font-mono">openrouter_405b</td><td class="py-2 pr-4 text-gray-400">hermes3-405b</td><td class="py-2 pr-4">131K</td><td class="py-2 pr-4">25 tps</td><td class="py-2 pr-4">★★★★</td><td class="py-2">200</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- ─── 2. Python SDK ─────────────────────────────────────────────── -->
+      <div class="doc-section">
+        <h2 class="text-lg font-semibold text-white mb-1">2 · Python SDK</h2>
+        <p class="text-gray-400 text-sm mb-4">Import <code class="text-indigo-300 bg-gray-800 px-1 py-0.5 rounded">PolyAI</code> from the <code class="text-indigo-300 bg-gray-800 px-1 py-0.5 rounded">polyai</code> package. <code class="text-indigo-300 bg-gray-800 px-1 py-0.5 rounded">from_env()</code> auto-reads your <code class="text-indigo-300 bg-gray-800 px-1 py-0.5 rounded">.env</code>.</p>
+
+        <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">Basic chat</h3>
+        <div class="code-block mb-4">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+<pre><span class="kw">from</span> polyai <span class="kw">import</span> PolyAI
+
+ai = PolyAI.<span class="fn">from_env</span>()   <span class="cmt"># reads .env automatically</span>
+
+response = ai.<span class="fn">chat</span>(messages=[
+    {<span class="str">"role"</span>: <span class="str">"system"</span>,  <span class="str">"content"</span>: <span class="str">"You are a helpful assistant."</span>},
+    {<span class="str">"role"</span>: <span class="str">"user"</span>,    <span class="str">"content"</span>: <span class="str">"Explain quantum entanglement simply."</span>},
+])
+
+<span class="fn">print</span>(response.content)           <span class="cmt"># text reply</span>
+<span class="fn">print</span>(response.provider)          <span class="cmt"># e.g. "cerebras"</span>
+<span class="fn">print</span>(response.model)             <span class="cmt"># e.g. "llama3.1-8b"</span>
+<span class="fn">print</span>(response.input_tokens)      <span class="cmt"># tokens consumed</span>
+<span class="fn">print</span>(response.total_tokens)</pre>
+        </div>
+
+        <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">Prefer modes</h3>
+        <div class="code-block mb-4">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+<pre><span class="cmt"># prefer="auto"    — default: balances speed, quality, and availability</span>
+<span class="cmt"># prefer="speed"   — routes to fastest provider (Cerebras 2450 TPS)</span>
+<span class="cmt"># prefer="quality" — routes to highest reasoning score (Groq / SambaNova)</span>
+
+fast   = ai.<span class="fn">chat</span>(messages=[...], prefer=<span class="str">"speed"</span>)
+smart  = ai.<span class="fn">chat</span>(messages=[...], prefer=<span class="str">"quality"</span>)
+normal = ai.<span class="fn">chat</span>(messages=[...], prefer=<span class="str">"auto"</span>)</pre>
+        </div>
+
+        <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">Tool calling</h3>
+        <div class="code-block mb-4">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+<pre>tools = [{
+    <span class="str">"type"</span>: <span class="str">"function"</span>,
+    <span class="str">"function"</span>: {
+        <span class="str">"name"</span>: <span class="str">"get_weather"</span>,
+        <span class="str">"description"</span>: <span class="str">"Get current weather"</span>,
+        <span class="str">"parameters"</span>: {
+            <span class="str">"type"</span>: <span class="str">"object"</span>,
+            <span class="str">"properties"</span>: {<span class="str">"city"</span>: {<span class="str">"type"</span>: <span class="str">"string"</span>}},
+            <span class="str">"required"</span>: [<span class="str">"city"</span>]
+        }
+    }
+}]
+
+response = ai.<span class="fn">chat</span>(
+    messages=[{<span class="str">"role"</span>: <span class="str">"user"</span>, <span class="str">"content"</span>: <span class="str">"What's the weather in London?"</span>}],
+    tools=tools   <span class="cmt"># router auto-selects a tool-capable provider</span>
+)
+
+<span class="kw">if</span> response.tool_calls:
+    tc = response.tool_calls[<span class="num">0</span>]
+    <span class="fn">print</span>(tc.name)        <span class="cmt"># "get_weather"</span>
+    <span class="fn">print</span>(tc.arguments)   <span class="cmt"># '{"city": "London"}'</span></pre>
+        </div>
+
+        <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">Capacity preview (no API call)</h3>
+        <div class="code-block mb-4">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+<pre>cap = ai.<span class="fn">capacity</span>(messages=[{<span class="str">"role"</span>: <span class="str">"user"</span>, <span class="str">"content"</span>: <span class="str">"Hello"</span>}])
+
+<span class="fn">print</span>(cap[<span class="str">"route"</span>][<span class="str">"provider"</span>])       <span class="cmt"># which provider would be chosen</span>
+<span class="fn">print</span>(cap[<span class="str">"route"</span>][<span class="str">"wait_seconds"</span>])   <span class="cmt"># seconds until available (0 = now)</span>
+<span class="fn">print</span>(cap[<span class="str">"aggregate_remaining"</span>])      <span class="cmt"># combined RPM / RPD across all providers</span>
+
+status = ai.<span class="fn">status</span>()                  <span class="cmt"># per-provider usage + reset times</span></pre>
+        </div>
+      </div>
+
+      <!-- ─── 3. Programmatic Use ───────────────────────────────────────── -->
+      <div class="doc-section">
+        <h2 class="text-lg font-semibold text-white mb-1">3 · Programmatic Use</h2>
+        <p class="text-gray-400 text-sm mb-4">Start the gateway once, then call the OpenAI-compatible endpoint from Python, JavaScript/TypeScript, cURL, or any HTTP client.</p>
+
+        <div class="code-block mb-4">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+<pre>python server.py
+<span class="cmt"># PolyLLM Gateway started</span>
+<span class="cmt"># Providers (8): cerebras, gemini, groq, openrouter, …</span>
+<span class="cmt"># Dashboard: http://localhost:8000</span></pre>
+        </div>
+
+        <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">cURL</h3>
+        <div class="code-block mb-4">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+<pre>curl http://localhost:<span class="num">8000</span>/v1/chat/completions \
+  -H <span class="str">"Content-Type: application/json"</span> \
+  -d <span class="str">'{
+    "model": "auto",
+    "messages": [{"role": "user", "content": "Hello!"}],
+    "prefer": "speed",
+    "max_tokens": 512
+  }'</span></pre>
+        </div>
+
+        <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">JavaScript / TypeScript</h3>
+        <div class="code-block mb-4">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+<pre><span class="kw">import</span> OpenAI <span class="kw">from</span> <span class="str">"openai"</span>;
+
+<span class="kw">const</span> ai = <span class="kw">new</span> <span class="fn">OpenAI</span>({
+  baseURL: <span class="str">"http://localhost:8000/v1"</span>,
+  apiKey:  <span class="str">"any"</span>,   <span class="cmt">// server handles auth via .env</span>
+});
+
+<span class="kw">const</span> res = <span class="kw">await</span> ai.chat.completions.<span class="fn">create</span>({
+  model:    <span class="str">"auto"</span>,
+  messages: [{ role: <span class="str">"user"</span>, content: <span class="str">"Hello!"</span> }],
+});
+
+console.<span class="fn">log</span>(res.choices[<span class="num">0</span>].message.content);
+console.<span class="fn">log</span>(res.x_polyai_provider);  <span class="cmt">// "cerebras" — which provider answered</span></pre>
+        </div>
+
+        <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">Python (openai SDK)</h3>
+        <div class="code-block mb-4">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+<pre><span class="kw">import</span> openai
+
+client = openai.<span class="fn">OpenAI</span>(
+    base_url=<span class="str">"http://localhost:8000/v1"</span>,
+    api_key=<span class="str">"any"</span>,
+)
+
+res = client.chat.completions.<span class="fn">create</span>(
+    model=<span class="str">"auto"</span>,
+    messages=[{<span class="str">"role"</span>: <span class="str">"user"</span>, <span class="str">"content"</span>: <span class="str">"Hello!"</span>}],
+)
+<span class="fn">print</span>(res.choices[<span class="num">0</span>].message.content)</pre>
+        </div>
+      </div>
+
+      <!-- ─── 4. Request Structure ──────────────────────────────────────── -->
+      <div class="doc-section">
+        <h2 class="text-lg font-semibold text-white mb-1">4 · Request Structure</h2>
+        <p class="text-gray-400 text-sm mb-4"><code class="text-indigo-300 bg-gray-800 px-1 py-0.5 rounded">POST /v1/chat/completions</code></p>
+
+        <div class="bg-gray-900 rounded-xl border border-gray-700 overflow-hidden mb-4">
+          <div class="field-row px-4 border-b border-gray-700 bg-gray-800">
+            <span class="text-gray-400 font-semibold">Field</span>
+            <span class="text-gray-400 font-semibold">Type</span>
+            <span class="text-gray-400 font-semibold">Description</span>
+          </div>
+          <div class="field-row px-4">
+            <span class="font-mono text-indigo-300">messages</span>
+            <span><span class="badge badge-req">required</span></span>
+            <span class="text-gray-400">Array of <code class="bg-gray-800 px-1 rounded text-xs">{role, content}</code> objects. Roles: <code class="bg-gray-800 px-1 rounded text-xs">system</code> · <code class="bg-gray-800 px-1 rounded text-xs">user</code> · <code class="bg-gray-800 px-1 rounded text-xs">assistant</code></span>
+          </div>
+          <div class="field-row px-4">
+            <span class="font-mono text-indigo-300">model</span>
+            <span><span class="badge badge-opt">optional</span></span>
+            <span class="text-gray-400">Always pass <code class="bg-gray-800 px-1 rounded text-xs">"auto"</code> — PolyLLM selects the provider. Ignored for routing.</span>
+          </div>
+          <div class="field-row px-4">
+            <span class="font-mono text-indigo-300">max_tokens</span>
+            <span><span class="badge badge-opt">optional</span></span>
+            <span class="text-gray-400">Max output tokens. Default: <code class="bg-gray-800 px-1 rounded text-xs">1024</code>. Counted in context budget for routing.</span>
+          </div>
+          <div class="field-row px-4">
+            <span class="font-mono text-indigo-300">tools</span>
+            <span><span class="badge badge-opt">optional</span></span>
+            <span class="text-gray-400">OpenAI function definitions. Presence triggers routing to tool-capable providers only.</span>
+          </div>
+          <div class="field-row px-4">
+            <span class="font-mono text-indigo-300">prefer</span>
+            <span><span class="badge badge-ext">PolyLLM</span></span>
+            <span class="text-gray-400">Routing hint: <code class="bg-gray-800 px-1 rounded text-xs">"auto"</code> (default) · <code class="bg-gray-800 px-1 rounded text-xs">"speed"</code> · <code class="bg-gray-800 px-1 rounded text-xs">"quality"</code></span>
+          </div>
+          <div class="field-row px-4">
+            <span class="font-mono text-indigo-300">temperature</span>
+            <span><span class="badge badge-opt">optional</span></span>
+            <span class="text-gray-400">Passed through to the underlying provider unchanged.</span>
+          </div>
+          <div class="field-row px-4">
+            <span class="font-mono text-indigo-300">stream</span>
+            <span><span class="badge badge-opt">optional</span></span>
+            <span class="text-gray-400">Accepted for OpenAI request compatibility. Keep <code class="bg-gray-800 px-1 rounded text-xs">false</code>; streaming responses are not implemented by this gateway.</span>
+          </div>
+        </div>
+
+        <div class="code-block">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+<pre>{
+  <span class="str">"model"</span>:     <span class="str">"auto"</span>,
+  <span class="str">"messages"</span>: [
+    { <span class="str">"role"</span>: <span class="str">"system"</span>,    <span class="str">"content"</span>: <span class="str">"You are a coding assistant."</span> },
+    { <span class="str">"role"</span>: <span class="str">"user"</span>,      <span class="str">"content"</span>: <span class="str">"Write a Python quicksort."</span> }
+  ],
+  <span class="str">"max_tokens"</span>: <span class="num">512</span>,
+  <span class="str">"prefer"</span>:    <span class="str">"quality"</span>,    <span class="cmt">// PolyLLM extension</span>
+  <span class="str">"stream"</span>:    <span class="kw">false</span>,
+  <span class="str">"tools"</span>:     [...]          <span class="cmt">// optional — triggers tool-capable routing</span>
+}</pre>
+        </div>
+      </div>
+
+      <!-- ─── 5. Response Structure ─────────────────────────────────────── -->
+      <div class="doc-section">
+        <h2 class="text-lg font-semibold text-white mb-1">5 · Response Structure</h2>
+        <p class="text-gray-400 text-sm mb-4">OpenAI-compatible. Any OpenAI SDK parses it without changes. Two extra fields prefixed <code class="text-orange-300 bg-gray-800 px-1 py-0.5 rounded">x_polyai_</code> expose routing metadata.</p>
+
+        <div class="code-block mb-4">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+<pre>{
+  <span class="str">"id"</span>:      <span class="str">"chatcmpl-4f3a…"</span>,
+  <span class="str">"object"</span>:  <span class="str">"chat.completion"</span>,
+  <span class="str">"created"</span>: <span class="num">1748505600</span>,
+  <span class="str">"model"</span>:   <span class="str">"llama3.1-8b"</span>,        <span class="cmt">// actual model that answered</span>
+  <span class="str">"choices"</span>: [{
+    <span class="str">"index"</span>:        <span class="num">0</span>,
+    <span class="str">"message"</span>: {
+      <span class="str">"role"</span>:       <span class="str">"assistant"</span>,
+      <span class="str">"content"</span>:    <span class="str">"Here is a quicksort implementation…"</span>,
+      <span class="str">"tool_calls"</span>: []   <span class="cmt">// populated when model calls a function</span>
+    },
+    <span class="str">"finish_reason"</span>: <span class="str">"stop"</span>  <span class="cmt">// "stop" | "tool_calls" | "length"</span>
+  }],
+  <span class="str">"usage"</span>: {
+    <span class="str">"prompt_tokens"</span>:     <span class="num">36</span>,
+    <span class="str">"completion_tokens"</span>: <span class="num">21</span>,
+    <span class="str">"total_tokens"</span>:      <span class="num">57</span>
+  },
+  <span class="cmt">// ── PolyLLM extensions ────────────────────────────────────</span>
+  <span class="str">"x_polyai_provider"</span>: <span class="str">"cerebras"</span>,   <span class="cmt">// which provider answered</span>
+  <span class="str">"x_polyai_elapsed"</span>:  <span class="num">1.79</span>          <span class="cmt">// wall-clock seconds</span>
+}</pre>
+        </div>
+
+        <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">Tool call response</h3>
+        <div class="code-block">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+<pre><span class="cmt">// When model calls a function, content is null and tool_calls is populated:</span>
+{
+  <span class="str">"choices"</span>: [{
+    <span class="str">"message"</span>: {
+      <span class="str">"role"</span>:    <span class="str">"assistant"</span>,
+      <span class="str">"content"</span>: <span class="kw">null</span>,
+      <span class="str">"tool_calls"</span>: [{
+        <span class="str">"id"</span>:   <span class="str">"call_abc123"</span>,
+        <span class="str">"type"</span>: <span class="str">"function"</span>,
+        <span class="str">"function"</span>: {
+          <span class="str">"name"</span>:      <span class="str">"get_weather"</span>,
+          <span class="str">"arguments"</span>: <span class="str">"{\"city\": \"London\"}"</span>
+        }
+      }]
+    },
+    <span class="str">"finish_reason"</span>: <span class="str">"tool_calls"</span>
+  }]
+}</pre>
+        </div>
+      </div>
+
+      <!-- ─── 6. Status & Routing APIs ─────────────────────────────────── -->
+      <div class="doc-section">
+        <h2 class="text-lg font-semibold text-white mb-1">6 · Status &amp; Routing APIs</h2>
+        <p class="text-gray-400 text-sm mb-4">PolyLLM-specific endpoints for observability and debugging.</p>
+
+        <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">GET /v1/status</h3>
+        <div class="code-block mb-4">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+<pre>curl http://localhost:<span class="num">8000</span>/v1/status
+
+<span class="cmt">// Response:</span>
+{
+  <span class="str">"total_providers"</span>: <span class="num">8</span>,
+  <span class="str">"requests_served"</span>: <span class="num">42</span>,
+  <span class="str">"providers"</span>: {
+    <span class="str">"cerebras"</span>: {
+      <span class="str">"model"</span>:          <span class="str">"llama3.1-8b"</span>,
+      <span class="str">"context_window"</span>: <span class="num">8192</span>,
+      <span class="str">"speed_tps"</span>:      <span class="num">2450</span>,
+      <span class="str">"tool_quality"</span>:   <span class="num">3</span>,
+      <span class="str">"supports_tools"</span>: <span class="kw">true</span>,
+      <span class="str">"limits"</span>:  { <span class="str">"rpm"</span>: <span class="num">30</span>, <span class="str">"tpm"</span>: <span class="num">60000</span>, <span class="str">"rpd"</span>: <span class="num">14400</span> },
+      <span class="str">"remaining"</span>: { <span class="str">"rpm"</span>: <span class="num">29</span>, <span class="str">"rpd"</span>: <span class="num">14358</span> },
+      <span class="str">"resets_in"</span>: { <span class="str">"minute"</span>: <span class="str">"47s"</span>, <span class="str">"day"</span>: <span class="str">"6h 22m"</span> }
+    },
+    <span class="cmt">// ... all other providers</span>
+  }
+}</pre>
+        </div>
+
+        <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">GET /v1/routing-log</h3>
+        <div class="code-block mb-4">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+<pre>curl http://localhost:<span class="num">8000</span>/v1/routing-log
+
+<span class="cmt">// Response — last 30 decisions:</span>
+{
+  <span class="str">"decisions"</span>: [{
+    <span class="str">"seq"</span>:             <span class="num">5</span>,
+    <span class="str">"provider"</span>:        <span class="str">"cerebras"</span>,
+    <span class="str">"model"</span>:           <span class="str">"llama3.1-8b"</span>,
+    <span class="str">"input_tokens"</span>:    <span class="num">36</span>,
+    <span class="str">"output_tokens"</span>:   <span class="num">21</span>,
+    <span class="str">"elapsed_s"</span>:       <span class="num">1.79</span>,
+    <span class="str">"wait_seconds"</span>:    <span class="num">0</span>,
+    <span class="str">"routing_reason"</span>:  <span class="str">"Routed to cerebras | score=52.3 | wait=0s | …"</span>,
+    <span class="str">"request_preview"</span>: <span class="str">"hi"</span>,
+    <span class="str">"timestamp"</span>:       <span class="num">1748505612.3</span>
+  }]
+}</pre>
+        </div>
+
+        <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">GET /health</h3>
+        <div class="code-block">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+<pre>curl http://localhost:<span class="num">8000</span>/health
+<span class="cmt">// {"status": "ok", "providers": 8}</span></pre>
+        </div>
+      </div>
+
+      <!-- ─── 7. Adding a Provider ─────────────────────────────────────── -->
+      <div class="doc-section">
+        <h2 class="text-lg font-semibold text-white mb-1">7 · Adding a Provider</h2>
+        <p class="text-gray-400 text-sm mb-4">Drop a single file in <code class="text-indigo-300 bg-gray-800 px-1 py-0.5 rounded">polyai/providers/</code>. Auto-discovered on next startup — no imports, no registration.</p>
+
+        <div class="code-block">
+          <button class="copy-btn" onclick="copyCode(this)">copy</button>
+<pre><span class="cmt"># polyai/providers/myprovider.py</span>
+<span class="kw">from</span> .base <span class="kw">import</span> OpenAICompatibleProvider
+<span class="kw">from</span> .config <span class="kw">import</span> ProviderLimits
+
+<span class="kw">class</span> <span class="fn">MyProvider</span>(OpenAICompatibleProvider):
+    name           = <span class="str">"myprovider"</span>
+    env_var        = <span class="str">"MYPROVIDER_API_KEY"</span>
+    base_url       = <span class="str">"https://api.myprovider.com/v1"</span>
+    default_model  = <span class="str">"my-model-70b"</span>
+    models         = [<span class="str">"my-model-70b"</span>]
+    speed_tps      = <span class="num">300</span>          <span class="cmt"># tokens per second</span>
+    tool_quality   = <span class="num">4</span>           <span class="cmt"># 1–5: verified tool-calling accuracy</span>
+    supports_tools = <span class="kw">True</span>
+
+    limits = ProviderLimits(
+        rpm=<span class="num">60</span>,
+        rpd=<span class="num">1_000</span>,
+        context_window=<span class="num">131_072</span>,
+    )</pre>
+        </div>
+      </div>
+
+    </div><!-- end docs inner -->
+  </div><!-- end #panel-docs -->
+
+  </div><!-- end center tabbed container -->
+
+  <!-- ── RIGHT SIDEBAR: Routing Decisions ───────────────────────────── -->
+  <aside class="w-80 border-l border-gray-800 bg-gray-900 flex flex-col overflow-hidden shrink-0">
+    <div class="px-4 pt-4 pb-2 flex items-center justify-between shrink-0">
+      <span class="text-xs font-semibold uppercase tracking-wider text-gray-400">Routing Decisions</span>
+      <span id="decision-count" class="text-xs bg-gray-800 px-2 py-0.5 rounded-full text-gray-300">0</span>
+    </div>
+    <div id="routing-log" class="flex-1 overflow-y-auto scrollbar-thin px-3 pb-3 space-y-2">
+      <div class="text-center py-8 text-gray-600 text-sm">
+        Decisions will appear here after each request
+      </div>
+    </div>
+    <!-- Routing legend -->
+    <div class="border-t border-gray-800 p-4 shrink-0">
+      <div class="text-xs font-semibold uppercase tracking-wider text-gray-400 mb-2">Decision Logic</div>
+      <div class="space-y-1 text-xs text-gray-500">
+        <div class="flex items-center gap-2"><span class="w-2 h-2 rounded-sm bg-green-500"></span>Served immediately (wait=0)</div>
+        <div class="flex items-center gap-2"><span class="w-2 h-2 rounded-sm bg-yellow-500"></span>Short hold (&lt;30s), then served</div>
+        <div class="flex items-center gap-2"><span class="w-2 h-2 rounded-sm bg-red-500"></span>Fallback — first choice was limited</div>
+      </div>
+    </div>
+  </aside>
+
+</main>
+
+<!-- ═══════════════════════════════════ SCRIPTS ══════════════════════════ -->
+<script>
+const BASE = 'http://localhost:8000';
+const messages = [];
+let isLoading = false;
+
+// ── Provider color / quality helpers ──────────────────────────────────────
+const PROVIDER_COLORS = {
+  groq:               { bg: 'bg-orange-500',  ring: '#f97316', label: 'Groq',        short: 'Gq' },
+  cerebras:           { bg: 'bg-blue-500',    ring: '#3b82f6', label: 'Cerebras',    short: 'Ce' },
+  gemini:             { bg: 'bg-emerald-500', ring: '#10b981', label: 'Gemini',      short: 'Gm' },
+  sambanova:          { bg: 'bg-purple-500',  ring: '#a855f7', label: 'SambaNova',   short: 'SN' },
+  openrouter:         { bg: 'bg-rose-500',    ring: '#f43f5e', label: 'OpenRouter',  short: 'OR' },
+  openrouter_405b:    { bg: 'bg-pink-500',    ring: '#ec4899', label: 'OR·405B',     short: '4B' },
+  openrouter_gemma4:  { bg: 'bg-cyan-500',    ring: '#06b6d4', label: 'OR·Gemma4',  short: 'G4' },
+  openrouter_nemotron:{ bg: 'bg-teal-500',    ring: '#14b8a6', label: 'OR·Nemotron', short: 'Ne' },
+};
+
+function pc(name) {
+  return PROVIDER_COLORS[name] || { bg: 'bg-gray-500', ring: '#6b7280', label: name, short: name.slice(0,2).toUpperCase() };
+}
+
+function formatCtx(n) {
+  if (n >= 1_000_000) return (n/1_000_000).toFixed(0) + 'M';
+  if (n >= 1_000)     return (n/1_000).toFixed(0) + 'K';
+  return n;
+}
+
+function timeAgo(ts) {
+  const d = Math.floor(Date.now()/1000 - ts);
+  if (d < 5)  return 'just now';
+  if (d < 60) return d + 's ago';
+  return Math.floor(d/60) + 'm ago';
+}
+
+// ── Status polling ────────────────────────────────────────────────────────
+let statusData = {};
+
+async function pollStatus() {
+  try {
+    const r = await fetch(BASE + '/v1/status');
+    if (!r.ok) throw new Error();
+    const data = await r.json();
+    statusData = data.providers || {};
+    renderProviders(statusData);
+
+    // Combined capacity
+    let rpm = 0, rpd = 0;
+    Object.values(statusData).forEach(p => {
+      rpm += p.remaining?.rpm || 0;
+      rpd += p.remaining?.rpd || 0;
+    });
+    document.getElementById('cap-rpm').textContent = rpm.toLocaleString();
+    document.getElementById('cap-rpd').textContent = rpd.toLocaleString();
+    document.getElementById('cap-served').textContent = (data.requests_served || 0).toLocaleString();
+    document.getElementById('provider-count').textContent = data.total_providers || 0;
+
+    // Server online
+    document.getElementById('status-dot').className = 'w-2 h-2 rounded-full bg-green-400';
+    document.getElementById('status-text').textContent = 'Server online';
+  } catch {
+    document.getElementById('status-dot').className = 'w-2 h-2 rounded-full bg-red-500 pulse-dot';
+    document.getElementById('status-text').textContent = 'Server offline — start server.py';
+  }
+}
+
+function renderProviders(providers) {
+  const el = document.getElementById('provider-list');
+  el.innerHTML = '';
+  Object.entries(providers).forEach(([name, p]) => {
+    const col = pc(name);
+    const rpmRem = p.remaining?.rpm ?? p.limits?.rpm ?? 0;
+    const rpmMax = p.limits?.rpm ?? 1;
+    const rpmPct = Math.round((rpmRem / rpmMax) * 100);
+    const rpdRem = p.remaining?.rpd ?? (p.limits?.rpd || 0);
+    const rpdMax = p.limits?.rpd || 0;
+    const rpdPct = rpdMax ? Math.round((rpdRem / rpdMax) * 100) : 100;
+    const statusColor = rpdPct === 0 ? 'bg-red-500' : rpdPct < 20 ? 'bg-yellow-400' : 'bg-green-400';
+    const statusLabel = rpdPct === 0 ? 'Exhausted' : rpdPct < 20 ? 'Low' : 'Active';
+    const quality = p.tool_quality || 0;
+    const stars = '●'.repeat(quality) + '○'.repeat(5 - quality);
+
+    el.innerHTML += `
+      <div class="bg-gray-800 rounded-xl p-3 border border-gray-700 hover:border-gray-600 transition">
+        <div class="flex items-center justify-between mb-2">
+          <div class="flex items-center gap-2">
+            <div class="w-6 h-6 rounded-md ${col.bg} flex items-center justify-center text-xs font-bold text-white" style="font-size:9px;letter-spacing:-0.5px">
+              ${col.short}
+            </div>
+            <span class="text-xs font-medium text-gray-200">${col.label}</span>
+          </div>
+          <div class="flex items-center gap-1">
+            <span class="w-1.5 h-1.5 rounded-full ${statusColor}"></span>
+            <span class="text-xs text-gray-400">${statusLabel}</span>
+          </div>
+        </div>
+        <div class="text-xs text-gray-500 mb-2 truncate" title="${p.model}">${p.model || name}</div>
+        <div class="flex justify-between text-xs text-gray-500 mb-1">
+          <span>RPD</span><span class="font-mono">${rpdRem.toLocaleString()} / ${rpdMax.toLocaleString()}</span>
+        </div>
+        <div class="h-1 bg-gray-700 rounded-full overflow-hidden mb-2">
+          <div class="h-full provider-bar" style="width:${rpdPct}%;background:${rpdPct===0?'#ef4444':rpdPct<20?'#eab308':'#22c55e'}"></div>
+        </div>
+        <div class="flex justify-between text-xs text-gray-600">
+          <span title="Quality score">${stars}</span>
+          <span title="Context window">${formatCtx(p.context_window)} ctx</span>
+        </div>
+      </div>`;
+  });
+}
+
+// ── Routing log polling ───────────────────────────────────────────────────
+let lastLogId = null;
+
+async function pollRoutingLog() {
+  try {
+    const r = await fetch(BASE + '/v1/routing-log');
+    if (!r.ok) return;
+    const data = await r.json();
+    renderRoutingLog(data.decisions || []);
+  } catch { /* server offline */ }
+}
+
+function renderRoutingLog(decisions) {
+  if (!decisions.length) return;
+  const el = document.getElementById('routing-log');
+  document.getElementById('decision-count').textContent = decisions.length;
+
+  el.innerHTML = decisions.map((d, i) => {
+    const col = pc(d.provider);
+    const isNew = i === 0 && lastLogId !== d.id;
+    const waitColor = d.wait_seconds === 0 ? 'border-green-500' : d.wait_seconds < 10 ? 'border-yellow-500' : 'border-red-500';
+    const waitBadge = d.wait_seconds === 0
+      ? '<span class="bg-green-500/15 text-green-400 px-1.5 py-0.5 rounded text-xs">Instant</span>'
+      : `<span class="bg-yellow-500/15 text-yellow-400 px-1.5 py-0.5 rounded text-xs">Held ${d.wait_seconds}s</span>`;
+
+    // Parse score from routing_reason for display
+    const scoreMatch = (d.routing_reason || '').match(/score=([\d.]+)/);
+    const scoreVal = scoreMatch ? parseFloat(scoreMatch[1]).toFixed(0) : null;
+    const ctxMatch = (d.routing_reason || '').match(/context=([\d,]+)/);
+    const ctxVal = ctxMatch ? ctxMatch[1] : null;
+
+    // Summarise reason into short human text
+    const reasonShort = d.routing_reason
+      ? d.routing_reason.replace(/Routed to \w+ \| /, '').replace(/score=[\d.]+ \| /, '').split('|').slice(0,2).join(' | ')
+      : '';
+
+    return `
+      <div class="routing-card bg-gray-800 rounded-xl p-3 ${waitColor} ${isNew ? 'slide-in' : ''}">
+        <div class="flex items-center justify-between mb-2">
+          <div class="flex items-center gap-2">
+            <div class="w-6 h-6 rounded-md ${col.bg} flex items-center justify-center font-bold text-white" style="font-size:9px">${col.short}</div>
+            <span class="text-xs font-semibold text-white">${col.label}</span>
+            ${waitBadge}
+          </div>
+          <span class="text-xs text-gray-500 font-mono">#${d.seq}</span>
+        </div>
+        <div class="text-xs text-gray-400 mb-2 truncate italic" title="${d.request_preview}">"${d.request_preview}"</div>
+        <div class="text-xs text-gray-600 mb-2 font-mono truncate" title="${d.model}">${d.model.split('/').pop().split(':')[0]}</div>
+        <div class="grid grid-cols-3 gap-1 text-xs mb-2">
+          <div class="bg-gray-900 rounded px-2 py-1 text-center">
+            <div class="text-gray-500 text-xs">in</div>
+            <div class="font-mono text-gray-200 text-xs">${d.input_tokens}</div>
+          </div>
+          <div class="bg-gray-900 rounded px-2 py-1 text-center">
+            <div class="text-gray-500 text-xs">out</div>
+            <div class="font-mono text-gray-200 text-xs">${d.output_tokens}</div>
+          </div>
+          <div class="bg-gray-900 rounded px-2 py-1 text-center">
+            <div class="text-gray-500 text-xs">time</div>
+            <div class="font-mono text-gray-200 text-xs">${d.elapsed_s}s</div>
+          </div>
+        </div>
+        ${scoreVal || ctxVal ? `
+        <div class="flex gap-2 mb-2">
+          ${scoreVal ? `<span class="text-xs bg-indigo-500/15 text-indigo-400 px-1.5 py-0.5 rounded font-mono">score ${scoreVal}</span>` : ''}
+          ${ctxVal  ? `<span class="text-xs bg-gray-700 text-gray-400 px-1.5 py-0.5 rounded font-mono">${ctxVal} ctx</span>` : ''}
+          ${d.prefer && d.prefer !== 'auto' ? `<span class="text-xs bg-gray-700 text-gray-400 px-1.5 py-0.5 rounded">${d.prefer}</span>` : ''}
+        </div>` : ''}
+        ${reasonShort ? `<div class="text-xs text-gray-600 leading-relaxed truncate" title="${d.routing_reason}">${reasonShort}</div>` : ''}
+        <div class="mt-1.5 text-xs text-gray-600">${timeAgo(d.timestamp)}</div>
+      </div>`;
+  }).join('');
+
+  if (decisions.length) lastLogId = decisions[0].id;
+}
+
+// ── Chat ──────────────────────────────────────────────────────────────────
+function autoResize(el) {
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight, 128) + 'px';
+}
+
+function handleKey(e) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendMessage();
+  }
+}
+
+function quickPrompt(text) {
+  document.getElementById('input').value = text;
+  sendMessage();
+}
+
+function appendMessage(role, content, meta = null) {
+  const container = document.getElementById('messages');
+  const isUser = role === 'user';
+  const div = document.createElement('div');
+  div.className = `flex ${isUser ? 'justify-end' : 'justify-start'} slide-in`;
+
+  const providerBadge = (!isUser && meta) ? `
+    <div class="flex items-center gap-1.5 mb-1">
+      <div class="w-4 h-4 rounded ${pc(meta.provider).bg} flex items-center justify-center font-bold text-white" style="font-size:8px">${pc(meta.provider).short}</div>
+      <span class="text-xs text-gray-500">${pc(meta.provider).label} &middot; ${meta.model_short} &middot; ${meta.elapsed}s</span>
+    </div>` : '';
+
+  div.innerHTML = `
+    <div class="max-w-[75%]">
+      ${providerBadge}
+      <div class="${isUser
+        ? 'chat-bubble-user bg-indigo-600 text-white px-4 py-2.5 text-sm'
+        : 'chat-bubble-ai bg-gray-800 border border-gray-700 text-gray-100 px-4 py-2.5 text-sm'
+      } leading-relaxed">${content.replace(/\n/g, '<br>').replace(/```(\w*)\n?([\s\S]*?)```/g,
+        '<pre class="bg-gray-950 rounded-lg p-3 mt-2 text-xs font-mono overflow-x-auto text-green-300">$2</pre>')}</div>
+    </div>`;
+  container.appendChild(div);
+  container.scrollTop = container.scrollHeight;
+}
+
+function showTyping() {
+  const container = document.getElementById('messages');
+  const div = document.createElement('div');
+  div.id = 'typing-indicator';
+  div.className = 'flex justify-start slide-in';
+  div.innerHTML = `
+    <div class="chat-bubble-ai bg-gray-800 border border-gray-700 px-4 py-3">
+      <div class="flex gap-1">
+        <span class="typing-dot w-1.5 h-1.5 rounded-full bg-gray-400"></span>
+        <span class="typing-dot w-1.5 h-1.5 rounded-full bg-gray-400"></span>
+        <span class="typing-dot w-1.5 h-1.5 rounded-full bg-gray-400"></span>
+      </div>
+    </div>`;
+  container.appendChild(div);
+  container.scrollTop = container.scrollHeight;
+}
+
+function removeTyping() {
+  document.getElementById('typing-indicator')?.remove();
+}
+
+async function sendMessage() {
+  const input = document.getElementById('input');
+  const text = input.value.trim();
+  if (!text || isLoading) return;
+
+  const prefer = document.getElementById('prefer-mode').value;
+
+  // Clear welcome screen on first message
+  const welcome = document.querySelector('#messages .text-center');
+  if (welcome) welcome.remove();
+
+  input.value = '';
+  input.style.height = 'auto';
+  isLoading = true;
+  document.getElementById('send-btn').disabled = true;
+
+  messages.push({ role: 'user', content: text });
+  appendMessage('user', text);
+  showTyping();
+
+  try {
+    const res = await fetch(BASE + '/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'auto',
+        messages: messages.map(m => ({ role: m.role, content: m.content })),
+        max_tokens: 1024,
+        prefer,
+      }),
+    });
+
+    removeTyping();
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Unknown error' }));
+      appendMessage('assistant', `Error: ${err.detail || res.statusText}`);
+    } else {
+      const data = await res.json();
+      const content = data.choices[0].message.content || '[No content]';
+      const provider = data.x_polyai_provider || 'unknown';
+      const model = (data.model || '').split('/').pop().split(':')[0];
+      const elapsed = data.x_polyai_elapsed || '?';
+
+      messages.push({ role: 'assistant', content });
+      appendMessage('assistant', content, { provider, model_short: model, elapsed });
+
+      // Refresh routing log immediately after response
+      setTimeout(pollRoutingLog, 200);
+    }
+  } catch (err) {
+    removeTyping();
+    appendMessage('assistant', `Could not reach server. Is server.py running?\n\`\`\`\npython server.py\n\`\`\``);
+  }
+
+  isLoading = false;
+  document.getElementById('send-btn').disabled = false;
+  input.focus();
+}
+
+// -- Docs tab / copy helpers -------------------------------------------------
+function switchTab(tab) {
+  const showDocs = tab === 'docs';
+  const chatPanel = document.getElementById('panel-chat');
+  const docsPanel = document.getElementById('panel-docs');
+  const chatTab = document.getElementById('tab-chat');
+  const docsTab = document.getElementById('tab-docs');
+
+  chatPanel.classList.toggle('hidden', showDocs);
+  chatPanel.classList.toggle('flex', !showDocs);
+  docsPanel.classList.toggle('hidden', !showDocs);
+
+  chatTab.classList.toggle('active', !showDocs);
+  docsTab.classList.toggle('active', showDocs);
+  chatTab.setAttribute('aria-selected', String(!showDocs));
+  docsTab.setAttribute('aria-selected', String(showDocs));
+
+  if (!showDocs) document.getElementById('input')?.focus();
+}
+
+async function copyCode(button) {
+  const block = button.closest('.code-block');
+  const pre = block?.querySelector('pre');
+  if (!pre) return;
+
+  const code = pre.innerText || pre.textContent || '';
+  try {
+    await navigator.clipboard.writeText(code.trim());
+  } catch {
+    const textarea = document.createElement('textarea');
+    textarea.value = code.trim();
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    document.body.appendChild(textarea);
+    textarea.select();
+    document.execCommand('copy');
+    textarea.remove();
+  }
+
+  button.textContent = 'copied';
+  button.classList.add('copied');
+  setTimeout(() => {
+    button.textContent = 'copy';
+    button.classList.remove('copied');
+  }, 1200);
+}
+
+// ── Init & polling ────────────────────────────────────────────────────────
+pollStatus();
+pollRoutingLog();
+setInterval(pollStatus, 4000);
+setInterval(pollRoutingLog, 3000);
+</script>
+</body>
+</html>
