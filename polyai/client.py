@@ -90,7 +90,7 @@ class PolyAI:
         tools: Optional[list] = None,
         prefer: str = "auto",
         model: Optional[str] = None,
-        max_tokens: int = 1024,
+        max_tokens: Optional[int] = None,
         **kwargs: Any,
     ) -> NormalizedResponse:
         """
@@ -102,7 +102,7 @@ class PolyAI:
             tools:      Function/tool definitions. Presence routes to best tool-caller.
             prefer:     "auto" | "speed" | "quality"
             model:      Override auto-selected model (optional).
-            max_tokens: Max response tokens.
+            max_tokens: Max response tokens. If None, provider decides naturally.
 
         Returns:
             NormalizedResponse with fields:
@@ -116,7 +116,10 @@ class PolyAI:
                 .total_tokens   → from actual API response
                 .raw            → original SDK response object
         """
-        token_count  = estimate_tokens(messages) + max_tokens
+        # For routing: estimate output budget. When max_tokens is None,
+        # assume model will use natural length (estimated 4K for planning).
+        estimated_output = max_tokens if max_tokens is not None else 4096
+        token_count  = estimate_tokens(messages) + estimated_output
         excluded:     set[str]        = set()
         skip_reasons: dict[str, str]  = {}
 
@@ -162,28 +165,33 @@ class PolyAI:
 
             # ── 3. Call the provider ───────────────────────────────────────
             try:
-                response: NormalizedResponse = provider.chat(
-                    messages=messages,
-                    model=model,
-                    tools=tools,
-                    max_tokens=max_tokens,
-                    **kwargs,
-                )
+                # Only pass max_tokens if explicitly set; otherwise let provider decide
+                call_kwargs = {"messages": messages, "model": model, "tools": tools, **kwargs}
+                if max_tokens is not None:
+                    call_kwargs["max_tokens"] = max_tokens
+                
+                response: NormalizedResponse = provider.chat(**call_kwargs)
 
                 # ── 4. Detect silent failure (HTTP 200 but nothing usable) ───
                 if response.content is None and not response.tool_calls:
                     fr = response.finish_reason
 
                     if fr == "length":
-                        # max_tokens too low — model had no room to write output
-                        # (e.g. Gemini 2.5-flash thinking consumed the whole budget).
-                        # This is a caller parameter issue, NOT quota exhaustion.
-                        # Do not penalise the provider's daily counter.
-                        reason = (
-                            f"empty output: max_tokens={max_tokens} too small "
-                            f"(model used all {max_tokens} tokens on internal reasoning). "
-                            "Increase max_tokens for this request."
-                        )
+                        # Output was truncated at token limit
+                        if max_tokens is not None:
+                            # User explicitly set max_tokens too low
+                            reason = (
+                                f"empty output: max_tokens={max_tokens} too small "
+                                f"(model used all {max_tokens} tokens on internal reasoning). "
+                                "Increase max_tokens for this request."
+                            )
+                        else:
+                            # Model hit its natural limit (no explicit max_tokens)
+                            reason = (
+                                f"model reached its natural length limit. "
+                                "Response was truncated. Consider passing explicit max_tokens "
+                                "or requesting a summary."
+                            )
                         log.warning("polyai: %s %s", provider.name, reason)
                         skip_reasons[provider.name] = reason
                         self._tracker.record_failure(provider.name, reason)
